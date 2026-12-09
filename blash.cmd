@@ -2027,8 +2027,8 @@ cacls "%SystemDrive%\System Volume Information" >nul 2>&1 && (
         set "hiddenRunClash=0"
         if /i "!operation:~0,14!" == "goto :runClash" set "hiddenRunClash=1"
         if "!hiddenRunClash!" == "1" (
-            @REM Hidden mihomo start must be async so the launch lock can be released
-            powershell.exe -NoLogo -NoProfile -Command "Start-Process -FilePath '!scriptPath!' -ArgumentList '%~1' -WindowStyle Hidden"
+            @REM Start mihomo directly so the hidden cmd can exit immediately
+            call :runClash "!configFile!" "!proxyExecutableName!" 0
         ) else (
             @REM kill / registry operations stay synchronous in this process
             !operation!
@@ -2051,15 +2051,18 @@ goto :eof
 @REM ============================================================================
 @REM Run the proxy executable with a configuration file
 @REM Purpose:    Run the proxy executable with a configuration file
-@REM Parameters: <config>, <executable>
+@REM Parameters: <config>, <executable>, <visible>
 @REM ============================================================================
-:runClash <config> <executable>
+:runClash <config> <executable> <visible>
 call :trim runConfigFile "%~1"
 if "!runConfigFile:~0,13!" == "goto :runClash" (
     for /f "tokens=1-4 delims= " %%a in ("!runConfigFile!") do set "runConfigFile=%%c"
 )
 call :convertToAbsolutePath runConfigFile "!runConfigFile!"
 call :trim runExecutable "%~2"
+call :trim runVisible "%~3"
+if "!runVisible!" == "" set "runVisible=0"
+if "!runVisible!" NEQ "1" set "runVisible=0"
 
 if "!runConfigFile!" == "" (
     @echo [%ESC%[!infoColor!m信息%ESC%[0m] 配件文件路径无效，无法启动代理程序
@@ -2083,7 +2086,20 @@ if not exist "!filePath!\!runExecutable!" (
     goto :eof
 )
 @echo [%ESC%[!infoColor!m信息%ESC%[0m] 正在启动代理程序："!filePath!\!runExecutable!" -d "!filePath!" -f "!runConfigFile!"
-"!filePath!\!runExecutable!" -d "!filePath!" -f "!runConfigFile!"
+if "!runVisible!" == "1" (
+    "!filePath!\!runExecutable!" -d "!filePath!" -f "!runConfigFile!"
+) else (
+    set "clashStartExe=!filePath!\!runExecutable!"
+    set "clashStartDir=!filePath!"
+    set "clashStartConfig=!runConfigFile!"
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try {$q=[char]34; $startArgs=@('-d',($q+$env:clashStartDir+$q),'-f',($q+$env:clashStartConfig+$q)); Start-Process -FilePath $env:clashStartExe -WorkingDirectory $env:clashStartDir -ArgumentList $startArgs -WindowStyle Hidden -PassThru | Out-Null} catch {exit 1}"
+    if !errorlevel! NEQ 0 (
+        @echo [%ESC%[!errorColor!m错误%ESC%[0m] 代理程序后台启动失败
+    )
+    set "clashStartExe="
+    set "clashStartDir="
+    set "clashStartConfig="
+)
 goto :eof
 
 @REM ============================================================================
@@ -2291,7 +2307,7 @@ if "!verifyConfig!" == "1" (
 )
 
 @REM Run the proxy executable with the configuration
-call :runElevated "goto :runClash !configFile! !proxyExecutableName!" !showWindow!
+call :runElevated "goto :runClash !configFile! !proxyExecutableName! !showWindow!" !showWindow!
 
 for /l %%i in (1,1,6) do (
     @REM Check running status

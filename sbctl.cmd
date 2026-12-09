@@ -1650,8 +1650,8 @@ cacls "%SystemDrive%\System Volume Information" >nul 2>&1 && (
         set "hiddenRunExecute=0"
         if /i "!operation:~0,13!" == "goto :execute" set "hiddenRunExecute=1"
         if "!hiddenRunExecute!" == "1" (
-            @REM Hidden sing-box start must be async so the launch lock can be released
-            powershell.exe -NoLogo -NoProfile -Command "Start-Process -FilePath '!scriptPath!' -ArgumentList '%~1' -WindowStyle Hidden"
+            @REM Start sing-box directly so the hidden cmd can exit immediately
+            call :execute "!config_file!" "!dest!" 0
         ) else (
             @REM kill / registry operations stay synchronous in this process
             !operation!
@@ -1676,17 +1676,22 @@ goto :eof
 @REM Execute sing-box with specified configuration
 @REM Parameters: <config> - Configuration file path
 @REM            <dest> - Working directory path
+@REM            <visible> - Window visibility (0=hidden, 1=visible)
 @REM Purpose:    Launches sing-box process with proper configuration and directory
 @REM ============================================================================
-:execute <config> <dest>
+:execute <config> <dest> <visible>
 call :trim file "%~1"
 call :trim dest "%~2"
+call :trim visible "%~3"
+if "!visible!" == "" set "visible=0"
+if "!visible!" NEQ "1" set "visible=0"
 
 @REM Handle special case where parameters come from privilege escalation
 if "!file:~0,13!" == "goto :execute" (
-    for /f "tokens=1-5 delims= " %%a in ("!file!") do (
+    for /f "tokens=1-6 delims= " %%a in ("!file!") do (
         set "file=%%c"
         set "dest=%%d"
+        set "visible=%%e"
     )
 )
 
@@ -1710,7 +1715,20 @@ call :enableSilentAdmin success
 
 @REM Launch sing-box with configuration file and working directory
 call :splitPath file_path file_name "!file!"
-"!dest!\!SINGBOX_EXE!" run --config "!file_name!" --directory "!file_path!"
+if "!visible!" == "1" (
+    "!dest!\!SINGBOX_EXE!" run --config "!file_name!" --directory "!file_path!"
+) else (
+    set "singboxStartExe=!dest!\!SINGBOX_EXE!"
+    set "singboxStartDir=!file_path!"
+    set "singboxStartConfig=!file_name!"
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try {$q=[char]34; $startArgs=@('run','--config',($q+$env:singboxStartConfig+$q),'--directory',($q+$env:singboxStartDir+$q)); Start-Process -FilePath $env:singboxStartExe -WorkingDirectory $env:singboxStartDir -ArgumentList $startArgs -WindowStyle Hidden -PassThru | Out-Null} catch {exit 1}"
+    if !errorlevel! NEQ 0 (
+        @echo [%ESC%[!error_color!m错误%ESC%[0m] 代理程序后台启动失败
+    )
+    set "singboxStartExe="
+    set "singboxStartDir="
+    set "singboxStartConfig="
+)
 
 goto :eof
 
@@ -1947,7 +1965,7 @@ call :checkConfiguration check_ok
 if "!check_ok!" NEQ "1" goto :eof
 
 @REM Run sing-box with config
-call :privilege "goto :execute !config_file! !dest!" !show_window!
+call :privilege "goto :execute !config_file! !dest! !show_window!" !show_window!
 
 for /l %%i in (1,1,6) do (
     @REM Check running status
